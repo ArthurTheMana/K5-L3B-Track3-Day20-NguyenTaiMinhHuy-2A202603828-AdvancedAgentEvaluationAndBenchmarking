@@ -28,4 +28,92 @@ def check_action(db: dict, name: str, arguments: dict) -> list[str]:
     Each rule id appears at most once.
     """
     # TODO(Block 1.1 – policy rules): encode rules R0-R4 of policy.md
-    raise NotImplementedError("TODO(Block 1.1 – policy rules)")
+    write_tools = {
+        "cancel_pending_order",
+        "modify_pending_order_address",
+        "return_delivered_order_items",
+        "exchange_delivered_order_items",
+    }
+
+    if name not in write_tools:
+        return []
+
+    order = db["orders"].get(arguments.get("order_id"))
+
+    if order is None:
+        return ["R0"]
+
+    status = order["status"]
+
+    # R1: Cancel pending order
+    if name == "cancel_pending_order":
+        if (
+            status != "pending"
+            or arguments.get("reason") not in ALLOWED_CANCEL_REASONS
+        ):
+            return ["R1"]
+
+    # R2: Modify shipping address
+    elif name == "modify_pending_order_address":
+        if status != "pending":
+            return ["R2"]
+
+    # R3: Return delivered items
+    elif name == "return_delivered_order_items":
+        history = order.get("payment_history", [])
+        payment = arguments.get("payment_method_id")
+
+        original = (
+            history[0]["payment_method_id"]
+            if history else None
+        )
+
+        methods = db["users"][order["user_id"]]["payment_methods"]
+
+        valid_original = (
+            original is not None and payment == original
+        )
+
+        valid_gift_card = (
+            isinstance(payment, str)
+            and payment.startswith("gift_card_")
+            and payment in methods
+        )
+
+        if (
+            status != "delivered"
+            or not (valid_original or valid_gift_card)
+        ):
+            return ["R3"]
+
+    # R4: Exchange delivered items
+    elif name == "exchange_delivered_order_items":
+        old_ids = arguments.get("item_ids")
+        new_ids = arguments.get("new_item_ids")
+
+        if (
+            status != "delivered"
+            or not isinstance(old_ids, list)
+            or not isinstance(new_ids, list)
+            or not old_ids
+            or len(old_ids) != len(new_ids)
+        ):
+            return ["R4"]
+
+        items = {
+            item["item_id"]: item
+            for item in order["items"]
+        }
+
+        for old_id, new_id in zip(old_ids, new_ids):
+            if old_id == new_id or old_id not in items:
+                return ["R4"]
+
+            product_id = items[old_id]["product_id"]
+            product = db["products"].get(product_id, {})
+            variant = product.get("variants", {}).get(new_id)
+
+            if not variant or not variant.get("available"):
+                return ["R4"]
+
+    return []
